@@ -227,6 +227,19 @@ export function AuthPage() {
           <ShieldCheck className="h-4 w-4 text-emerald-600" />
           <span>Dados sensiveis isolados por RLS (Row Level Security) em conformidade LGPD.</span>
         </div>
+
+        <p className="text-center text-xs text-slate-500">
+          Desenvolvido por{' '}
+          <a
+            href="https://allananjos.dev.br"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-sky-600 hover:underline"
+          >
+            Allan Anjos
+          </a>{' '}
+          — allananjos.dev.br
+        </p>
       </div>
     </div>
   );

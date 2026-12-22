@@ -99,6 +99,17 @@ export function AppShell() {
             <LogOut className="h-4 w-4 text-slate-500" />
             Sair da sessao
           </Button>
+          <p className="pt-1 text-center text-[11px] text-slate-400">
+            Desenvolvido por{' '}
+            <a
+              href="https://allananjos.dev.br"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-sky-600 hover:underline"
+            >
+              Allan Anjos
+            </a>
+          </p>
         </div>
       </aside>
 
@@ -157,16 +168,39 @@ export function AppShell() {
                 <LogOut className="h-4 w-4" />
                 Sair
               </Button>
+              <p className="pt-1 text-center text-[11px] text-slate-400">
+                Desenvolvido por{' '}
+                <a
+                  href="https://allananjos.dev.br"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-medium text-sky-600 hover:underline"
+                >
+                  Allan Anjos
+                </a>
+              </p>
             </div>
           </div>
         </div>
       ) : null}
 
       {/* Conteudo Principal */}
-      <main className="flex-1 lg:pl-64">
-        <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 pb-24 lg:pb-8">
+      <main className="flex-1 lg:pl-64 flex flex-col">
+        <div className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8 pb-24 lg:pb-8">
           <Outlet />
         </div>
+        <footer className="hidden lg:block border-t border-slate-200/70 bg-white/60 px-8 py-3 text-center text-xs text-slate-500">
+          FisioGest — Desenvolvido por{' '}
+          <a
+            href="https://allananjos.dev.br"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-sky-600 hover:underline"
+          >
+            Allan Anjos
+          </a>{' '}
+          (allananjos.dev.br)
+        </footer>
       </main>
 
       {/* Barra rapida mobile para Home Care */}
