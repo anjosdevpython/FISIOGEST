@@ -5,6 +5,9 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  // Aceita variaveis publicas padrao Vite (VITE_) e integracao nativa Vercel+Supabase (NEXT_PUBLIC_);
+  // nunca expoe SUPABASE_SERVICE_ROLE_KEY ou POSTGRES_*.
+  envPrefix: ['VITE_', 'NEXT_PUBLIC_'],
   plugins: [
     react(),
     tailwindcss(),
