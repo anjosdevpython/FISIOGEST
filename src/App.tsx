@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppShell } from '@/components/layout/AppShell';
 import { LoadingState } from '@/components/shared/FeedbackStates';
+import { ToastProvider } from '@/components/ui/toast';
 import { AuthPage } from '@/modules/auth/AuthPage';
 import { AuthProvider } from '@/modules/auth/AuthContext';
 import { ProtectedRoute } from '@/modules/auth/ProtectedRoute';
@@ -52,31 +53,33 @@ function PageLoader() {
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <BrowserRouter>
-          <Suspense fallback={<PageLoader />}>
-            <Routes>
-              <Route path="/login" element={<AuthPage />} />
-              <Route element={<ProtectedRoute />}>
-                <Route element={<AppShell />}>
-                  <Route index element={<DashboardPage />} />
-                  <Route path="/pacientes" element={<PatientsPage />} />
-                  <Route path="/pacientes/:id" element={<PatientProfilePage />} />
-                  <Route path="/prontuarios" element={<ProntuariosPage />} />
-                  <Route path="/agenda" element={<AgendaPage />} />
-                  <Route path="/atendimentos" element={<AtendimentosPage />} />
-                  <Route path="/acompanhamento" element={<ClinicalTrackingPage />} />
-                  <Route path="/instituicoes" element={<InstitutionsPage />} />
-                  <Route path="/financeiro" element={<FinancialPage />} />
-                  <Route path="/relatorios" element={<ReportsPage />} />
-                  <Route path="/configuracoes" element={<SettingsPage />} />
+      <ToastProvider>
+        <AuthProvider>
+          <BrowserRouter>
+            <Suspense fallback={<PageLoader />}>
+              <Routes>
+                <Route path="/login" element={<AuthPage />} />
+                <Route element={<ProtectedRoute />}>
+                  <Route element={<AppShell />}>
+                    <Route index element={<DashboardPage />} />
+                    <Route path="/pacientes" element={<PatientsPage />} />
+                    <Route path="/pacientes/:id" element={<PatientProfilePage />} />
+                    <Route path="/prontuarios" element={<ProntuariosPage />} />
+                    <Route path="/agenda" element={<AgendaPage />} />
+                    <Route path="/atendimentos" element={<AtendimentosPage />} />
+                    <Route path="/acompanhamento" element={<ClinicalTrackingPage />} />
+                    <Route path="/instituicoes" element={<InstitutionsPage />} />
+                    <Route path="/financeiro" element={<FinancialPage />} />
+                    <Route path="/relatorios" element={<ReportsPage />} />
+                    <Route path="/configuracoes" element={<SettingsPage />} />
+                  </Route>
                 </Route>
-              </Route>
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </Suspense>
-        </BrowserRouter>
-      </AuthProvider>
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
+          </BrowserRouter>
+        </AuthProvider>
+      </ToastProvider>
     </QueryClientProvider>
   );
 }

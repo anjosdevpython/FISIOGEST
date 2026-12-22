@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { AppError, normalizeError } from '@/lib/errors';
+import { formatDateTime } from '@/lib/formatters';
 import { supabase } from '@/lib/supabase';
-import { computeEndDateTime, detectAppointmentConflict } from '@/modules/appointments/scheduleRules';
+import {
+  computeEndDateTime,
+  detectAppointmentConflict,
+  generateRecurringSlots,
+} from '@/modules/appointments/scheduleRules';
 import type { Appointment, AppointmentStatus } from '@/types/database';
 
 export const appointmentFormSchema = z.object({
@@ -72,6 +77,52 @@ export async function createAppointment(
   return data as Appointment;
 }
 
+export async function createRecurringAppointments(params: {
+  professionalId: string;
+  values: AppointmentFormValues;
+  intervalWeeks: 1 | 2;
+  weekdays: number[];
+  occurrences: number;
+  existingAppointments: Appointment[];
+}): Promise<Appointment[]> {
+  const slots = generateRecurringSlots({
+    firstStart: new Date(params.values.scheduled_start),
+    durationMinutes: params.values.duration_minutes,
+    intervalWeeks: params.intervalWeeks,
+    weekdays: params.weekdays,
+    occurrences: params.occurrences,
+    existingAppointments: params.existingAppointments,
+  });
+
+  const conflicts = slots.filter((s) => s.hasConflict);
+  if (conflicts.length > 0) {
+    const labels = conflicts.slice(0, 3).map((c) => formatDateTime(c.start)).join(', ');
+    throw new AppError(
+      `Conflito de horario detectado na recorrencia em: ${labels}. Ajuste os dias/horario antes de salvar.`,
+      'RECURRING_CONFLICT',
+      409
+    );
+  }
+
+  const rows = slots.map((slot) => ({
+    professional_id: params.professionalId,
+    patient_id: params.values.patient_id,
+    institution_id: params.values.institution_id || null,
+    scheduled_start: slot.start.toISOString(),
+    scheduled_end: slot.end.toISOString(),
+    duration_minutes: params.values.duration_minutes,
+    modality: params.values.modality,
+    location_address: params.values.location_address || null,
+    expected_value: params.values.expected_value,
+    status: 'scheduled',
+    notes: params.values.notes || null,
+  }));
+
+  const { data, error } = await supabase.from('appointments').insert(rows).select('*');
+  if (error) throw normalizeError(error);
+  return (data ?? []) as Appointment[];
+}
+
 export async function updateAppointmentStatus(params: {
   professionalId: string;
   appointmentId: string;
@@ -114,7 +165,6 @@ export async function rescheduleAppointment(params: {
     throw new AppError('Conflito de horario ao reagendar. Escolha outro horario livre.', 'SCHEDULE_CONFLICT', 409);
   }
 
-  // Marca o antigo como rescheduled antes de criar o novo (libera o slot na constraint GiST)
   const { error: updateErr } = await supabase
     .from('appointments')
     .update({ status: 'rescheduled' })

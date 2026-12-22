@@ -1,16 +1,19 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Plus, Trash2 } from 'lucide-react';
+import { Archive, Plus, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
+import { useToast } from '@/components/ui/toast';
 import { getErrorMessage } from '@/lib/errors';
 import { CONTACT_TYPE_LABELS } from '@/lib/labels';
 import { useAuth } from '@/modules/auth/AuthContext';
 import {
+  archivePatient,
   createPatientContact,
   deletePatientContact,
   patientContactSchema,
@@ -26,8 +29,11 @@ export function PatientPersonalTab({
   patient: Patient;
   contacts: PatientContact[];
 }) {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const profId = user?.id ?? '';
+  const navigate = useNavigate();
+  const { showToast } = useToast();
+  const [confirmArchive, setConfirmArchive] = useState(false);
   const queryClient = useQueryClient();
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -90,6 +96,16 @@ export function PatientPersonalTab({
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['patient_contacts', profId, patient.id] });
     },
+  });
+
+  const archiveMutation = useMutation({
+    mutationFn: () => archivePatient(profId, patient.id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['patients', profId] });
+      showToast('Paciente arquivado preservando o prontuario para retencao legal (LGPD).');
+      navigate('/pacientes');
+    },
+    onError: (err) => showToast(getErrorMessage(err), 'error'),
   });
 
   return (
@@ -218,6 +234,44 @@ export function PatientPersonalTab({
               </Button>
             </div>
           </form>
+        </CardContent>
+      </Card>
+
+      {/* Arquivamento Controlado LGPD */}
+      <Card className="border-amber-200">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-amber-900">
+            <Archive className="h-4 w-4 text-amber-600" />
+            Arquivamento e Retencao Legal (LGPD)
+          </CardTitle>
+          <CardDescription>
+            O prontuario clinico nao e destruido fisicamente para cumprir o prazo legal de guarda (configurado:{' '}
+            {Number(profile?.preferences?.retention_years ?? 20)} anos). O paciente e marcado como inativo e ocultado
+            das listas ativas.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {!confirmArchive ? (
+            <Button variant="outline" size="sm" onClick={() => setConfirmArchive(true)}>
+              <Archive className="h-4 w-4 text-amber-700" />
+              Arquivar Paciente
+            </Button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm">
+              <span className="text-amber-900">Confirmar arquivamento de {patient.full_name}?</span>
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={archiveMutation.isPending}
+                onClick={() => archiveMutation.mutate()}
+              >
+                {archiveMutation.isPending ? 'Arquivando...' : 'Confirmar Arquivamento'}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setConfirmArchive(false)}>
+                Cancelar
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

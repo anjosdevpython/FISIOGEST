@@ -10,6 +10,7 @@ import {
   FINANCIAL_STATUS_LABELS,
   MODALITY_LABELS,
   PATIENT_STATUS_LABELS,
+  PAYMENT_METHOD_LABELS,
   TREATMENT_GOAL_STATUS_LABELS,
 } from '@/lib/labels';
 import type {
@@ -22,6 +23,7 @@ import type {
   FunctionalMeasurement,
   Institution,
   Patient,
+  PaymentRecord,
   Profile,
   TreatmentGoal,
   TreatmentPlan,
@@ -464,4 +466,54 @@ export function generateFinancialReportPdf(params: {
   });
 
   finalizePdf(doc, params.ctx, `relatorio-financeiro-${params.periodLabel.replace(/[^a-zA-Z0-9-]/g, '-')}.pdf`, false);
+}
+
+// 9. Recibo Individual de Pagamento
+export function generatePaymentReceiptPdf(params: {
+  transaction: FinancialTransaction;
+  payments: PaymentRecord[];
+  payerName: string;
+  ctx: PdfGenerationContext;
+}): void {
+  const { doc, startY, primaryColor } = createBasePdf(
+    'Recibo de Prestacao de Servicos Fisioterapeuticos',
+    `Referente a: ${params.transaction.description}`,
+    params.ctx
+  );
+
+  const totalPaid = params.payments.reduce((acc, p) => acc + Number(p.amount || 0), 0);
+
+  autoTable(doc, {
+    startY,
+    headStyles: { fillColor: primaryColor },
+    head: [['Dados do Recibo', 'Informacao']],
+    body: [
+      ['Pagador / Paciente / Instituicao', params.payerName],
+      ['Profissional Emitente', params.ctx.profile?.full_name || '-'],
+      ['CREFITO', params.ctx.profile?.crefito || '-'],
+      ['CPF / CNPJ Emitente', params.ctx.profile?.cpf_cnpj || '-'],
+      ['Valor Total Faturado', formatCurrency(params.transaction.billed_amount)],
+      ['Valor Total Recebido', formatCurrency(totalPaid)],
+      ['Chave PIX / Dados Bancarios', String(params.ctx.profile?.bank_details?.pix_key || params.ctx.profile?.bank_details?.bank_name || '-')],
+    ],
+  });
+
+  const lastY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? startY + 35;
+
+  autoTable(doc, {
+    startY: lastY + 8,
+    headStyles: { fillColor: [5, 150, 105] },
+    head: [['Data Recebimento', 'Forma de Pagamento', 'Valor', 'Referencia / Obs']],
+    body:
+      params.payments.length > 0
+        ? params.payments.map((p) => [
+            formatDate(p.payment_date),
+            PAYMENT_METHOD_LABELS[p.payment_method],
+            formatCurrency(p.amount),
+            p.reference_code || p.notes || '-',
+          ])
+        : [['-', '-', '-', 'Nenhum recebimento lancado ainda.']],
+  });
+
+  finalizePdf(doc, params.ctx, `recibo-${params.transaction.id.slice(0, 8)}.pdf`, true);
 }

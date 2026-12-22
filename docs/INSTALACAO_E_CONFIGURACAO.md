@@ -10,6 +10,7 @@
    - `supabase/migrations/0001_initial_schema.sql`
    - `supabase/migrations/0002_rls_and_security.sql`
    - `supabase/migrations/0003_functions_and_triggers.sql`
+   - `supabase/migrations/0004_packages_and_enhancements.sql`
 3. Verifique em **Storage** que os buckets `clinical-documents` e `professional-assets` foram criados como **Private** (`public = false`).
 4. Em **Authentication -> Providers -> Email**, mantenha o login por e-mail/senha ativo e configure o URL de redirecionamento do site em **Authentication -> URL Configuration**.
 

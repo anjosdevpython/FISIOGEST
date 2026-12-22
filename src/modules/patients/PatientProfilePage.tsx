@@ -1,13 +1,16 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Calendar, CheckCircle2, Clock, FileDown, ShieldAlert } from 'lucide-react';
+import { ArrowLeft, Calendar, CheckCircle2, Clock, FileDown, MapPin, MessageCircle, Package, Plus, ShieldAlert } from 'lucide-react';
 import { ErrorState, LoadingState, PageHeader } from '@/components/shared/FeedbackStates';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input, Label } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DataTableWrapper, TableBody, TableCell, TableHead, TableHeaderCell } from '@/components/ui/table';
+import { useToast } from '@/components/ui/toast';
+import { getErrorMessage } from '@/lib/errors';
 import { calculateAge, formatCurrency, formatDate, formatDateTime } from '@/lib/formatters';
 import {
   APPOINTMENT_STATUS_LABELS,
@@ -15,6 +18,7 @@ import {
   MODALITY_LABELS,
   PATIENT_STATUS_LABELS,
 } from '@/lib/labels';
+import { buildMapsUrl, buildWhatsAppUrl } from '@/lib/quickActions';
 import { listAppointments } from '@/modules/appointments/appointmentService';
 import { useAuth } from '@/modules/auth/AuthContext';
 import { buildClinicalTimeline, computeGoalSummary, isReassessmentOverdue } from '@/modules/clinical-records/clinicalDomain';
@@ -38,6 +42,11 @@ import {
   PatientClinicalHistoryTab,
   PatientPersonalTab,
 } from '@/modules/patients/components/PatientPersonalAndClinicalTabs';
+import {
+  createPatientPackage,
+  getPackageRemainingSessions,
+  listPatientPackages,
+} from '@/modules/patients/packageService';
 import { getPatientById, listPatientContacts } from '@/modules/patients/patientService';
 import { getAssetDataUrl } from '@/modules/settings/settingsService';
 import type { FinancialTransaction } from '@/types/database';
@@ -47,7 +56,11 @@ export function PatientProfilePage() {
   const { user, profile } = useAuth();
   const profId = user?.id ?? '';
   const queryClient = useQueryClient();
+  const { showToast } = useToast();
   const [payFeedback, setPayFeedback] = useState<string | null>(null);
+  const [pkgTitle, setPkgTitle] = useState('Pacote 10 sessoes');
+  const [pkgSessions, setPkgSessions] = useState('10');
+  const [pkgValue, setPkgValue] = useState('1200');
 
   const patientQuery = useQuery({
     queryKey: ['patient', profId, patientId],
@@ -127,6 +140,31 @@ export function PatientProfilePage() {
     enabled: Boolean(profId),
   });
 
+  const packagesQuery = useQuery({
+    queryKey: ['patient_packages', profId, patientId],
+    queryFn: () => listPatientPackages(profId, patientId),
+    enabled: Boolean(profId && patientId),
+  });
+
+  const createPackageMutation = useMutation({
+    mutationFn: () =>
+      createPatientPackage(profId, {
+        patient_id: patientId,
+        title: pkgTitle,
+        total_sessions: Number(pkgSessions || 10),
+        package_value: Number(pkgValue || 0),
+        start_date: new Date().toISOString().slice(0, 10),
+        create_financial: true,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['patient_packages', profId, patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['patient_packages', profId] });
+      void queryClient.invalidateQueries({ queryKey: ['financial_transactions', profId] });
+      showToast('Pacote criado e lancado no financeiro.');
+    },
+    onError: (err) => showToast(getErrorMessage(err), 'error'),
+  });
+
   const quickReceiveMutation = useMutation({
     mutationFn: (tx: FinancialTransaction) => {
       const open = Number((Number(tx.billed_amount) - Number(tx.received_amount)).toFixed(2));
@@ -201,6 +239,8 @@ export function PatientProfilePage() {
   if (patientQuery.error || !patient) return <ErrorState error={patientQuery.error} />;
 
   const age = calculateAge(patient.birth_date);
+  const mapsUrl = buildMapsUrl(patient.address);
+  const waUrl = buildWhatsAppUrl(patient.phone, `Ola ${patient.full_name.split(' ')[0]}, tudo bem?`);
 
   return (
     <div className="space-y-6">
@@ -220,6 +260,22 @@ export function PatientProfilePage() {
               {PATIENT_STATUS_LABELS[patient.status]}
             </Badge>
             {overdueReassessment ? <Badge variant="warning">Reavaliacao Vencida</Badge> : null}
+            {mapsUrl ? (
+              <Button asChild variant="outline" size="sm">
+                <a href={mapsUrl} target="_blank" rel="noopener noreferrer">
+                  <MapPin className="h-4 w-4 text-sky-600" />
+                  Rota GPS
+                </a>
+              </Button>
+            ) : null}
+            {waUrl ? (
+              <Button asChild variant="outline" size="sm">
+                <a href={waUrl} target="_blank" rel="noopener noreferrer">
+                  <MessageCircle className="h-4 w-4 text-emerald-600" />
+                  WhatsApp
+                </a>
+              </Button>
+            ) : null}
             <Button variant="outline" size="sm" onClick={() => void handleGeneratePhysioReport()}>
               <FileDown className="h-4 w-4" />
               Relatorio Fisioterapeutico PDF
@@ -413,6 +469,75 @@ export function PatientProfilePage() {
               {payFeedback}
             </div>
           ) : null}
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Package className="h-4 w-4 text-sky-600" />
+                Pacotes de Sessoes e Saldo
+              </CardTitle>
+              <CardDescription>
+                Controle sessoes contratadas vs. consumidas para pacientes recorrentes.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {packagesQuery.data?.migrationMissing ? (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  Para habilitar o controle de pacotes no banco, execute a migration{' '}
+                  <code>supabase/migrations/0004_packages_and_enhancements.sql</code> no SQL Editor do Supabase.
+                </div>
+              ) : (
+                <>
+                  {(packagesQuery.data?.packages ?? []).length === 0 ? (
+                    <p className="text-sm text-slate-500">Nenhum pacote cadastrado para este paciente.</p>
+                  ) : (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {(packagesQuery.data?.packages ?? []).map((pkg) => {
+                        const remaining = getPackageRemainingSessions(pkg);
+                        return (
+                          <div key={pkg.id} className="rounded-lg border border-slate-200 p-3 text-sm">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-slate-900">{pkg.title}</span>
+                              <Badge variant={pkg.status === 'active' ? 'success' : 'neutral'}>
+                                {pkg.used_sessions}/{pkg.total_sessions} usadas
+                              </Badge>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-500">
+                              Restam {remaining} sessoes | Valor: {formatCurrency(pkg.package_value)}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-4 items-end">
+                    <div className="space-y-1">
+                      <Label>Titulo do Pacote</Label>
+                      <Input value={pkgTitle} onChange={(e) => setPkgTitle(e.target.value)} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Sessoes</Label>
+                      <Input type="number" min={1} value={pkgSessions} onChange={(e) => setPkgSessions(e.target.value)} />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Valor (R$)</Label>
+                      <Input type="number" step="0.01" value={pkgValue} onChange={(e) => setPkgValue(e.target.value)} />
+                    </div>
+                    <Button
+                      size="sm"
+                      disabled={createPackageMutation.isPending}
+                      onClick={() => createPackageMutation.mutate()}
+                    >
+                      <Plus className="h-4 w-4" />
+                      Criar Pacote
+                    </Button>
+                  </div>
+                </>
+              )}
+            </CardContent>
+          </Card>
+
           <Card>
             <CardHeader>
               <CardTitle>Lancamentos Financeiros do Paciente</CardTitle>

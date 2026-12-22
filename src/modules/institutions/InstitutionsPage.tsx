@@ -2,19 +2,21 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Building2, FileDown, Link2, Plus, Unlink } from 'lucide-react';
+import { Building2, FileDown, FileSpreadsheet, Link2, Plus, Unlink } from 'lucide-react';
 import { EmptyState, ErrorState, LoadingState, PageHeader } from '@/components/shared/FeedbackStates';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Modal, ModalContent } from '@/components/ui/dialog';
 import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
+import { useToast } from '@/components/ui/toast';
 import { getErrorMessage } from '@/lib/errors';
 import { formatCurrency } from '@/lib/formatters';
 import { BILLING_MODEL_LABELS } from '@/lib/labels';
 import { listAppointments } from '@/modules/appointments/appointmentService';
 import { useAuth } from '@/modules/auth/AuthContext';
-import { listFinancialTransactions } from '@/modules/financial/financialService';
+import { createFinancialTransaction, listFinancialTransactions } from '@/modules/financial/financialService';
+import { computeEffectiveSessionBilling } from '@/modules/institutions/billingRules';
 import {
   createInstitution,
   institutionSchema,
@@ -32,9 +34,12 @@ export function InstitutionsPage() {
   const { user, profile } = useAuth();
   const profId = user?.id ?? '';
   const queryClient = useQueryClient();
+  const { showToast } = useToast();
 
   const [createOpen, setCreateOpen] = useState(false);
   const [linkTarget, setLinkTarget] = useState<Institution | null>(null);
+  const [consolidateTarget, setConsolidateTarget] = useState<Institution | null>(null);
+  const [consolidateMonth, setConsolidateMonth] = useState(new Date().toISOString().slice(0, 7));
   const [linkPatientId, setLinkPatientId] = useState('');
   const [linkCustomValue, setLinkCustomValue] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -101,6 +106,55 @@ export function InstitutionsPage() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['institution_patients', profId] });
     },
+  });
+
+  const consolidateMutation = useMutation({
+    mutationFn: async (inst: Institution) => {
+      const txApptIds = new Set(transactions.map((t) => t.appointment_id).filter(Boolean));
+      const pendingAppts = appointments.filter(
+        (a) =>
+          a.institution_id === inst.id &&
+          a.status === 'completed' &&
+          a.scheduled_start.startsWith(consolidateMonth) &&
+          !txApptIds.has(a.id)
+      );
+
+      let totalAmount = 0;
+      if (inst.billing_model === 'fixed_monthly') {
+        totalAmount = Number(inst.billing_value || 0);
+      } else {
+        for (const appt of pendingAppts) {
+          const lk = links.find((l) => l.institution_id === inst.id && l.patient_id === appt.patient_id && l.is_active);
+          const { billedAmount } = computeEffectiveSessionBilling({
+            baseSessionValue: Number(appt.expected_value || 0),
+            institution: inst,
+            link: lk ?? null,
+          });
+          totalAmount += billedAmount;
+        }
+      }
+
+      if (totalAmount <= 0) {
+        throw new Error('Nao ha atendimentos realizados sem faturamento ou valor configurado para este mes.');
+      }
+
+      return createFinancialTransaction(profId, {
+        institution_id: inst.id,
+        source_type: 'institution',
+        description: `Fechamento Mensal ${consolidateMonth} - ${inst.name} (${pendingAppts.length} sessoes)`,
+        competence_date: `${consolidateMonth}-01`,
+        due_date: new Date().toISOString().slice(0, 10),
+        expected_amount: Number(totalAmount.toFixed(2)),
+        billed_amount: Number(totalAmount.toFixed(2)),
+        status: 'pending',
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['financial_transactions', profId] });
+      setConsolidateTarget(null);
+      showToast('Faturamento consolidado da instituicao gerado em Contas a Receber.');
+    },
+    onError: (err) => setFormError(getErrorMessage(err)),
   });
 
   const institutions = institutionsQuery.data ?? [];
@@ -257,6 +311,17 @@ export function InstitutionsPage() {
                       <FileDown className="h-3.5 w-3.5" />
                       Relatorio PDF
                     </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setFormError(null);
+                        setConsolidateTarget(inst);
+                      }}
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                      Consolidar Mes
+                    </Button>
                   </div>
                 </CardContent>
               </Card>
@@ -376,6 +441,38 @@ export function InstitutionsPage() {
               </Button>
               <Button onClick={() => linkMutation.mutate()} disabled={linkMutation.isPending}>
                 {linkMutation.isPending ? 'Vinculando...' : 'Vincular'}
+              </Button>
+            </div>
+          </div>
+        </ModalContent>
+      </Modal>
+
+      {/* Modal Faturamento Consolidado Mensal ILPI */}
+      <Modal open={Boolean(consolidateTarget)} onOpenChange={(o) => !o && setConsolidateTarget(null)}>
+        <ModalContent
+          title={`Consolidar Faturamento — ${consolidateTarget?.name ?? ''}`}
+          description="Gera uma fatura unica em Contas a Receber somando sessoes concluidas ainda nao faturadas no mes."
+        >
+          {formError ? (
+            <div className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+              {formError}
+            </div>
+          ) : null}
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <Label>Mes de Competencia</Label>
+              <Input type="month" value={consolidateMonth} onChange={(e) => setConsolidateMonth(e.target.value)} />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setConsolidateTarget(null)}>
+                Cancelar
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={consolidateMutation.isPending || !consolidateTarget}
+                onClick={() => consolidateTarget && consolidateMutation.mutate(consolidateTarget)}
+              >
+                {consolidateMutation.isPending ? 'Consolidando...' : 'Gerar Fatura Consolidada'}
               </Button>
             </div>
           </div>

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { CheckCircle2, DollarSign, Download, FileDown, Plus, TrendingDown, TrendingUp } from 'lucide-react';
+import { CheckCircle2, DollarSign, Download, FileDown, Plus, Receipt, TrendingDown, TrendingUp } from 'lucide-react';
 import { EmptyState, ErrorState, LoadingState, PageHeader } from '@/components/shared/FeedbackStates';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,7 @@ import { Modal, ModalContent } from '@/components/ui/dialog';
 import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
 import { DataTableWrapper, TableBody, TableCell, TableHead, TableHeaderCell } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useToast } from '@/components/ui/toast';
 import { exportRowsToCsv } from '@/lib/csv/csvExport';
 import { getErrorMessage } from '@/lib/errors';
 import { formatCurrency, formatDate } from '@/lib/formatters';
@@ -29,6 +30,7 @@ import {
   expenseSchema,
   listExpenses,
   listFinancialTransactions,
+  listPaymentRecords,
   markExpenseAsPaid,
   paymentRecordSchema,
   registerPaymentRecord,
@@ -46,6 +48,7 @@ export function FinancialPage() {
   const { user, profile } = useAuth();
   const profId = user?.id ?? '';
   const queryClient = useQueryClient();
+  const { showToast } = useToast();
 
   const [monthFilter, setMonthFilter] = useState(new Date().toISOString().slice(0, 7));
   const [txModalOpen, setTxModalOpen] = useState(false);
@@ -120,6 +123,7 @@ export function FinancialPage() {
       setPayTarget(null);
       payForm.reset();
       setFormError(null);
+      showToast('Recebimento registrado com sucesso.');
     },
     onError: (err) => setFormError(getErrorMessage(err)),
   });
@@ -206,6 +210,24 @@ export function FinancialPage() {
       expenses: filteredExp,
       ctx: { profile, logoDataUrl, signatureDataUrl },
     });
+  };
+
+  const handleReceiptPdf = async (tx: FinancialTransaction) => {
+    const [{ generatePaymentReceiptPdf }, payments, logoDataUrl, signatureDataUrl] = await Promise.all([
+      import('@/lib/pdf/pdfGenerator'),
+      listPaymentRecords(profId, tx.id),
+      getAssetDataUrl('professional-assets', profile?.logo_path ?? null),
+      getAssetDataUrl('professional-assets', profile?.signature_path ?? null),
+    ]);
+    const patName = tx.patient_id ? patientsQuery.data?.find((p) => p.id === tx.patient_id)?.full_name : undefined;
+    const instName = tx.institution_id ? institutionsQuery.data?.find((i) => i.id === tx.institution_id)?.name : undefined;
+    generatePaymentReceiptPdf({
+      transaction: tx,
+      payments,
+      payerName: patName || instName || 'Cliente / Pagador',
+      ctx: { profile, logoDataUrl, signatureDataUrl },
+    });
+    showToast('Recibo PDF gerado.');
   };
 
   if (txQuery.isLoading || expQuery.isLoading) return <LoadingState label="Carregando modulo financeiro..." />;
@@ -349,14 +371,22 @@ export function FinancialPage() {
                         </Badge>
                       </TableCell>
                       <TableCell className="text-right">
-                        {open > 0 && tx.status !== 'cancelled' ? (
-                          <Button size="sm" variant="secondary" onClick={() => openPaymentModal(tx)}>
-                            <DollarSign className="h-3.5 w-3.5" />
-                            Receber
-                          </Button>
-                        ) : (
-                          <span className="text-xs text-slate-400">Quitado</span>
-                        )}
+                        <div className="flex justify-end gap-1.5">
+                          {Number(tx.received_amount) > 0 ? (
+                            <Button size="sm" variant="outline" onClick={() => void handleReceiptPdf(tx)}>
+                              <Receipt className="h-3.5 w-3.5" />
+                              Recibo PDF
+                            </Button>
+                          ) : null}
+                          {open > 0 && tx.status !== 'cancelled' ? (
+                            <Button size="sm" variant="secondary" onClick={() => openPaymentModal(tx)}>
+                              <DollarSign className="h-3.5 w-3.5" />
+                              Receber
+                            </Button>
+                          ) : (
+                            <span className="self-center text-xs text-slate-400">Quitado</span>
+                          )}
+                        </div>
                       </TableCell>
                     </tr>
                   );

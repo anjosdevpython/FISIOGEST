@@ -2,13 +2,15 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { AlertCircle, FileDown, LineChart as LineChartIcon, Plus, Target } from 'lucide-react';
+import { AlertCircle, Calculator, FileDown, LineChart as LineChartIcon, Plus, Target } from 'lucide-react';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { EmptyState, ErrorState, LoadingState, PageHeader } from '@/components/shared/FeedbackStates';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
+import { useToast } from '@/components/ui/toast';
+import { getErrorMessage } from '@/lib/errors';
 import { formatDate, formatDateTime } from '@/lib/formatters';
 import { CLINICAL_NOTE_CATEGORY_LABELS, MEASUREMENT_CATEGORY_LABELS } from '@/lib/labels';
 import { useAuth } from '@/modules/auth/AuthContext';
@@ -28,17 +30,24 @@ import {
   measurementSchema,
   type MeasurementFormValues,
 } from '@/modules/clinical-records/clinicalService';
+import { AssessmentComparator } from '@/modules/clinical-records/components/AssessmentComparator';
+import { StructuredProtocolModal } from '@/modules/clinical-records/components/StructuredProtocolModal';
 import { listPatients } from '@/modules/patients/patientService';
 import { getAssetDataUrl } from '@/modules/settings/settingsService';
 import type { MeasurementCategory } from '@/types/database';
+
+type HistoryFilter = 'all' | 'observation' | 'hypothesis' | 'observed_result' | 'intercurrences';
 
 export function ClinicalTrackingPage() {
   const { user, profile } = useAuth();
   const profId = user?.id ?? '';
   const queryClient = useQueryClient();
+  const { showToast } = useToast();
 
   const [selectedPatientId, setSelectedPatientId] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<MeasurementCategory>('pain');
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
+  const [protocolOpen, setProtocolOpen] = useState(false);
 
   const patientsQuery = useQuery({
     queryKey: ['patients', profId],
@@ -112,6 +121,8 @@ export function ClinicalTrackingPage() {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['measurements', profId, activePatientId] });
+      void queryClient.invalidateQueries({ queryKey: ['measurements', profId] });
+      showToast('Medicao / observacao clinica registrada.');
       form.reset({
         measured_at: new Date().toISOString().slice(0, 16),
         category: selectedCategory,
@@ -124,13 +135,14 @@ export function ClinicalTrackingPage() {
         notes: '',
       });
     },
+    onError: (err) => showToast(getErrorMessage(err), 'error'),
   });
 
-  const measurements = measurementsQuery.data ?? [];
-  const goals = goalsQuery.data ?? [];
-  const assessments = assessmentsQuery.data ?? [];
-  const evolutions = evolutionsQuery.data ?? [];
-  const amendments = amendmentsQuery.data ?? [];
+  const measurements = useMemo(() => measurementsQuery.data ?? [], [measurementsQuery.data]);
+  const goals = useMemo(() => goalsQuery.data ?? [], [goalsQuery.data]);
+  const assessments = useMemo(() => assessmentsQuery.data ?? [], [assessmentsQuery.data]);
+  const evolutions = useMemo(() => evolutionsQuery.data ?? [], [evolutionsQuery.data]);
+  const amendments = useMemo(() => amendmentsQuery.data ?? [], [amendmentsQuery.data]);
 
   const chartData = useMemo(() => {
     return measurements
@@ -141,6 +153,18 @@ export function ClinicalTrackingPage() {
         escala: m.scale_name,
       }));
   }, [measurements, selectedCategory]);
+
+  const filteredMeasurements = useMemo(() => {
+    const reversed = measurements.slice().reverse();
+    if (historyFilter === 'all') return reversed;
+    if (historyFilter === 'intercurrences') return [];
+    return reversed.filter((m) => m.category_note_type === historyFilter);
+  }, [measurements, historyFilter]);
+
+  const intercurrenceEvolutions = useMemo(
+    () => evolutions.filter((ev) => Boolean(ev.intercurrences && ev.intercurrences.trim().length > 0)),
+    [evolutions]
+  );
 
   const timeline = useMemo(
     () =>
@@ -173,6 +197,7 @@ export function ClinicalTrackingPage() {
       evolutionsCount: evolutions.length,
       ctx: { profile, logoDataUrl, signatureDataUrl },
     });
+    showToast('Relatorio Comparativo PDF gerado.');
   };
 
   if (patientsQuery.isLoading) return <LoadingState label="Carregando central clinica..." />;
@@ -181,7 +206,7 @@ export function ClinicalTrackingPage() {
     return (
       <EmptyState
         title="Cadastre um paciente primeiro"
-        description="A Central de Acompanhamento Clinico exibe graficos comparativos, escalas e metas por paciente."
+        description="A Central de Acompanhamento Clinico exibe graficos comparativos, protocolos, escalas e metas por paciente."
       />
     );
   }
@@ -190,11 +215,11 @@ export function ClinicalTrackingPage() {
     <div className="space-y-6">
       <PageHeader
         title="Central de Acompanhamento Clinico"
-        subtitle="Estudo individual, escalas configuraveis, metas e graficos comparativos sem substituicao da avaliacao profissional."
+        subtitle="Estudo individual, protocolos padronizados, comparacao lado a lado e graficos longitudinais."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <NativeSelect
-              className="w-64"
+              className="w-60"
               value={activePatientId}
               onChange={(e) => setSelectedPatientId(e.target.value)}
               aria-label="Selecionar paciente"
@@ -205,6 +230,15 @@ export function ClinicalTrackingPage() {
                 </option>
               ))}
             </NativeSelect>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={!recordQuery.data}
+              onClick={() => setProtocolOpen(true)}
+            >
+              <Calculator className="h-4 w-4" />
+              Protocolos (Berg/Barthel/TUG/MRC)
+            </Button>
             <Button variant="outline" size="sm" onClick={() => void handleComparativePdf()}>
               <FileDown className="h-4 w-4" />
               PDF Comparativo
@@ -223,7 +257,7 @@ export function ClinicalTrackingPage() {
         </div>
       ) : null}
 
-      {/* Resumo de metas e avaliacoes */}
+      {/* Resumo de metas, avaliacoes e intercorrencias */}
       <div className="grid gap-4 sm:grid-cols-3">
         <Card>
           <CardHeader className="pb-2">
@@ -238,7 +272,7 @@ export function ClinicalTrackingPage() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Comparacao de Avaliacoes</CardDescription>
+            <CardDescription>Avaliacoes Comparaveis</CardDescription>
             <CardTitle className="text-2xl">{assessments.length} registradas</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-slate-500">
@@ -248,14 +282,19 @@ export function ClinicalTrackingPage() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Medicoes Funcionais</CardDescription>
+            <CardDescription>Medicoes e Intercorrencias</CardDescription>
             <CardTitle className="text-2xl">{measurements.length}</CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-slate-500">Dor, mobilidade, forca, equilibrio e ADM</CardContent>
+          <CardContent className="text-xs text-slate-500">
+            {intercurrenceEvolutions.length} intercorrencia(s) registradas em sessoes
+          </CardContent>
         </Card>
       </div>
 
-      {/* Grafico comparativo e registro de medicao */}
+      {/* Comparador Lado a Lado entre Avaliacoes */}
+      <AssessmentComparator assessments={assessments} />
+
+      {/* Grafico comparativo e registro manual de medicao */}
       <div className="grid gap-6 lg:grid-cols-5">
         <Card className="lg:col-span-3">
           <CardHeader>
@@ -265,7 +304,7 @@ export function ClinicalTrackingPage() {
                   <LineChartIcon className="h-4 w-4 text-sky-600" />
                   Evolucao Quantitativa por Dominio
                 </CardTitle>
-                <CardDescription>Comparativo longitudinal das escalas registradas</CardDescription>
+                <CardDescription>Comparativo longitudinal das escalas e protocolos registrados</CardDescription>
               </div>
               <NativeSelect
                 className="w-52"
@@ -374,19 +413,64 @@ export function ClinicalTrackingPage() {
         </Card>
       </div>
 
-      {/* Historico de Medicoes e Linha do Tempo */}
+      {/* Historico filtrado de Escalas, Observacoes, Hipoteses e Intercorrencias */}
       <Card>
         <CardHeader>
-          <CardTitle>Historico de Escalas, Observacoes e Hipoteses</CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <CardTitle>Historico de Escalas, Hipoteses e Intercorrencias</CardTitle>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ['all', 'Todos'],
+                  ['observed_result', 'Resultados'],
+                  ['observation', 'Observacoes'],
+                  ['hypothesis', 'Hipoteses'],
+                  ['intercurrences', `Intercorrencias (${intercurrenceEvolutions.length})`],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setHistoryFilter(key)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                    historyFilter === key
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
         </CardHeader>
         <CardContent>
-          {measurements.length === 0 && timeline.length === 0 ? (
-            <p className="text-sm text-slate-500">Sem registros clinicos para este paciente ainda.</p>
+          {historyFilter === 'intercurrences' ? (
+            intercurrenceEvolutions.length === 0 ? (
+              <p className="text-sm text-slate-500">Nenhuma intercorrencia registrada nas evolucoes deste paciente.</p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {intercurrenceEvolutions.map((ev) => (
+                  <div key={ev.id} className="py-3 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <Badge variant="warning">Intercorrencia</Badge>
+                      <span className="text-xs text-slate-500">{formatDateTime(ev.session_datetime)}</span>
+                    </div>
+                    <p className="mt-1 font-medium text-slate-900">{ev.intercurrences}</p>
+                    <p className="text-xs text-slate-500">Conduta adotada: {ev.conducts}</p>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : filteredMeasurements.length === 0 && timeline.length === 0 ? (
+            <p className="text-sm text-slate-500">Sem registros clinicos para o filtro selecionado.</p>
+          ) : filteredMeasurements.length === 0 ? (
+            <p className="text-sm text-slate-500">Nenhuma medicao encontrada para esta categoria.</p>
           ) : (
             <div className="divide-y divide-slate-100">
-              {measurements.slice().reverse().map((m) => (
+              {filteredMeasurements.map((m) => (
                 <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
-                  <div>
+                  <div className="max-w-3xl">
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-slate-900">
                         {m.scale_name} ({MEASUREMENT_CATEGORY_LABELS[m.category]})
@@ -395,13 +479,15 @@ export function ClinicalTrackingPage() {
                         {CLINICAL_NOTE_CATEGORY_LABELS[m.category_note_type]}
                       </Badge>
                     </div>
-                    <p className="text-xs text-slate-500">
+                    <p className="mt-0.5 text-xs text-slate-500">
                       {formatDateTime(m.measured_at)} {m.body_region ? `| Regiao: ${m.body_region}` : ''}{' '}
                       {m.notes ? `| ${m.notes}` : ''}
                     </p>
                   </div>
                   <span className="text-base font-bold text-sky-700">
-                    {m.numeric_value !== null ? `${m.numeric_value}${m.max_scale_value ? `/${m.max_scale_value}` : ''} ${m.unit ?? ''}` : '-'}
+                    {m.numeric_value !== null
+                      ? `${m.numeric_value}${m.max_scale_value ? `/${m.max_scale_value}` : ''} ${m.unit ?? ''}`
+                      : '-'}
                   </span>
                 </div>
               ))}
@@ -409,6 +495,16 @@ export function ClinicalTrackingPage() {
           )}
         </CardContent>
       </Card>
+
+      {recordQuery.data ? (
+        <StructuredProtocolModal
+          open={protocolOpen}
+          onOpenChange={setProtocolOpen}
+          patientId={activePatientId}
+          clinicalRecordId={recordQuery.data.id}
+          onSaved={(msg) => showToast(msg)}
+        />
+      ) : null}
     </div>
   );
 }

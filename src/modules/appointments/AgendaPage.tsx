@@ -15,25 +15,40 @@ import {
   subMonths,
 } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
-import { Calendar as CalendarIcon, CheckCircle2, ChevronLeft, ChevronRight, Plus, RefreshCw, XCircle } from 'lucide-react';
+import {
+  Calendar as CalendarIcon,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  MapPin,
+  MessageCircle,
+  Plus,
+  RefreshCw,
+  Repeat,
+  XCircle,
+} from 'lucide-react';
 import { EmptyState, ErrorState, LoadingState, PageHeader } from '@/components/shared/FeedbackStates';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Modal, ModalContent } from '@/components/ui/dialog';
 import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
+import { useToast } from '@/components/ui/toast';
 import { getErrorMessage } from '@/lib/errors';
 import { formatAddress, formatCurrency, formatDateTime, formatTime } from '@/lib/formatters';
 import { APPOINTMENT_STATUS_LABELS, MODALITY_LABELS } from '@/lib/labels';
+import { buildMapsUrl, buildWhatsAppUrl } from '@/lib/quickActions';
 import {
   appointmentFormSchema,
   completeAppointmentAtomically,
   createAppointment,
+  createRecurringAppointments,
   listAppointments,
   rescheduleAppointment,
   updateAppointmentStatus,
   type AppointmentFormValues,
 } from '@/modules/appointments/appointmentService';
+import { generateRecurringSlots } from '@/modules/appointments/scheduleRules';
 import { useAuth } from '@/modules/auth/AuthContext';
 import { listInstitutions } from '@/modules/institutions/institutionService';
 import { listPatients } from '@/modules/patients/patientService';
@@ -50,10 +65,21 @@ const STATUS_BADGE: Record<AppointmentStatus, 'default' | 'success' | 'warning' 
   rescheduled: 'neutral',
 };
 
+const WEEKDAY_BUTTONS = [
+  { day: 1, label: 'Seg' },
+  { day: 2, label: 'Ter' },
+  { day: 3, label: 'Qua' },
+  { day: 4, label: 'Qui' },
+  { day: 5, label: 'Sex' },
+  { day: 6, label: 'Sab' },
+  { day: 0, label: 'Dom' },
+];
+
 export function AgendaPage() {
   const { user, profile } = useAuth();
   const profId = user?.id ?? '';
   const queryClient = useQueryClient();
+  const { showToast } = useToast();
 
   const [viewMode, setViewMode] = useState<CalendarViewMode>('week');
   const [cursorDate, setCursorDate] = useState<Date>(new Date());
@@ -63,6 +89,11 @@ export function AgendaPage() {
   const [statusFilter, setStatusFilter] = useState('all');
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [isRecurring, setIsRecurring] = useState(false);
+  const [intervalWeeks, setIntervalWeeks] = useState<1 | 2>(1);
+  const [weekdays, setWeekdays] = useState<number[]>([new Date().getDay()]);
+  const [occurrences, setOccurrences] = useState(4);
+
   const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null);
   const [rescheduleStart, setRescheduleStart] = useState('');
   const [rescheduleDuration, setRescheduleDuration] = useState('50');
@@ -84,9 +115,9 @@ export function AgendaPage() {
     enabled: Boolean(profId),
   });
 
-  const patients = patientsQuery.data ?? [];
-  const institutions = institutionsQuery.data ?? [];
-  const appointments = appointmentsQuery.data ?? [];
+  const patients = useMemo(() => patientsQuery.data ?? [], [patientsQuery.data]);
+  const institutions = useMemo(() => institutionsQuery.data ?? [], [institutionsQuery.data]);
+  const appointments = useMemo(() => appointmentsQuery.data ?? [], [appointmentsQuery.data]);
 
   const patientMap = useMemo(() => new Map(patients.map((p) => [p.id, p])), [patients]);
   const institutionMap = useMemo(() => new Map(institutions.map((i) => [i.id, i])), [institutions]);
@@ -105,18 +136,54 @@ export function AgendaPage() {
     },
   });
 
+  const scheduledStartWatch = form.watch('scheduled_start');
+  const durationWatch = form.watch('duration_minutes');
+
+  const recurringPreview = useMemo(() => {
+    if (!isRecurring || !scheduledStartWatch) return [];
+    const parsed = new Date(scheduledStartWatch);
+    if (Number.isNaN(parsed.getTime())) return [];
+    return generateRecurringSlots({
+      firstStart: parsed,
+      durationMinutes: Number(durationWatch || 50),
+      intervalWeeks,
+      weekdays,
+      occurrences,
+      existingAppointments: appointments,
+    });
+  }, [isRecurring, scheduledStartWatch, durationWatch, intervalWeeks, weekdays, occurrences, appointments]);
+
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['appointments', profId] });
     void queryClient.invalidateQueries({ queryKey: ['financial_transactions', profId] });
   };
 
   const createMutation = useMutation({
-    mutationFn: (vals: AppointmentFormValues) => createAppointment(profId, vals, appointments),
-    onSuccess: () => {
+    mutationFn: async (vals: AppointmentFormValues) => {
+      if (isRecurring) {
+        return createRecurringAppointments({
+          professionalId: profId,
+          values: vals,
+          intervalWeeks,
+          weekdays,
+          occurrences,
+          existingAppointments: appointments,
+        });
+      }
+      const created = await createAppointment(profId, vals, appointments);
+      return [created];
+    },
+    onSuccess: (createdList) => {
       invalidateAll();
       setCreateOpen(false);
+      setIsRecurring(false);
       setFormError(null);
       form.reset();
+      showToast(
+        createdList.length > 1
+          ? `${createdList.length} agendamentos recorrentes criados.`
+          : 'Atendimento agendado com sucesso.'
+      );
     },
     onError: (err) => setFormError(getErrorMessage(err)),
   });
@@ -129,7 +196,10 @@ export function AgendaPage() {
         status: params.status,
         cancellationReason: params.reason,
       }),
-    onSuccess: invalidateAll,
+    onSuccess: () => {
+      invalidateAll();
+      showToast('Status do agendamento atualizado.');
+    },
   });
 
   const completeMutation = useMutation({
@@ -139,7 +209,10 @@ export function AgendaPage() {
         createFinancial: true,
         billedAmount: appt.expected_value,
       }),
-    onSuccess: invalidateAll,
+    onSuccess: () => {
+      invalidateAll();
+      showToast('Atendimento concluido e titulo financeiro gerado (pendente de recebimento).');
+    },
     onError: (err) => setFormError(getErrorMessage(err)),
   });
 
@@ -158,6 +231,7 @@ export function AgendaPage() {
       invalidateAll();
       setRescheduleTarget(null);
       setFormError(null);
+      showToast('Atendimento reagendado com sucesso.');
     },
     onError: (err) => setFormError(getErrorMessage(err)),
   });
@@ -209,6 +283,10 @@ export function AgendaPage() {
     }
   };
 
+  const toggleWeekday = (day: number) => {
+    setWeekdays((prev) => (prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]));
+  };
+
   const navigateCursor = (dir: -1 | 1) => {
     if (viewMode === 'day') setCursorDate((d) => addDays(d, dir));
     else if (viewMode === 'week') setCursorDate((d) => addDays(d, dir * 7));
@@ -222,7 +300,7 @@ export function AgendaPage() {
     <div className="space-y-6">
       <PageHeader
         title="Agenda de Atendimentos"
-        subtitle="Calendario diario, semanal e mensal com prevencao de conflitos de horarios."
+        subtitle="Calendario diario, semanal e mensal com recorrencia e prevencao de conflitos."
         actions={
           <Button
             onClick={() => {
@@ -314,7 +392,6 @@ export function AgendaPage() {
         <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{formError}</div>
       ) : null}
 
-      {/* Grade Mensal ou Lista Diaria/Semanal */}
       {viewMode === 'month' ? (
         <Card>
           <CardContent className="p-3">
@@ -362,7 +439,7 @@ export function AgendaPage() {
       ) : visibleAppointments.length === 0 ? (
         <EmptyState
           title="Sem agendamentos neste periodo"
-          description="Clique em Novo Agendamento para reservar um horario."
+          description="Clique em Novo Agendamento para reservar um horario unico ou recorrente."
           action={
             <Button onClick={() => setCreateOpen(true)}>
               <CalendarIcon className="h-4 w-4" />
@@ -376,6 +453,11 @@ export function AgendaPage() {
             const patient = patientMap.get(appt.patient_id);
             const institution = appt.institution_id ? institutionMap.get(appt.institution_id) : null;
             const isActionable = appt.status === 'scheduled' || appt.status === 'confirmed';
+            const mapsUrl = buildMapsUrl(appt.location_address || patient?.address);
+            const waUrl = buildWhatsAppUrl(
+              patient?.phone,
+              `Ola ${patient?.full_name?.split(' ')[0] ?? ''}, confirmando seu atendimento de fisioterapia em ${formatDateTime(appt.scheduled_start)}.`
+            );
 
             return (
               <Card key={appt.id}>
@@ -396,49 +478,67 @@ export function AgendaPage() {
                     </p>
                   </div>
 
-                  {isActionable ? (
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={completeMutation.isPending}
-                        onClick={() => completeMutation.mutate(appt)}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Realizado
+                  <div className="flex flex-wrap gap-2">
+                    {mapsUrl ? (
+                      <Button asChild size="sm" variant="outline">
+                        <a href={mapsUrl} target="_blank" rel="noopener noreferrer" title="Abrir rota no GPS">
+                          <MapPin className="h-3.5 w-3.5 text-sky-600" />
+                          Rota
+                        </a>
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setFormError(null);
-                          setRescheduleTarget(appt);
-                          setRescheduleStart(format(new Date(appt.scheduled_start), "yyyy-MM-dd'T'HH:mm"));
-                          setRescheduleDuration(String(appt.duration_minutes));
-                        }}
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        Reagendar
+                    ) : null}
+                    {waUrl ? (
+                      <Button asChild size="sm" variant="outline">
+                        <a href={waUrl} target="_blank" rel="noopener noreferrer" title="Enviar lembrete no WhatsApp">
+                          <MessageCircle className="h-3.5 w-3.5 text-emerald-600" />
+                          Lembrete
+                        </a>
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => statusMutation.mutate({ id: appt.id, status: 'no_show', reason: 'Falta' })}
-                      >
-                        Falta
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() =>
-                          statusMutation.mutate({ id: appt.id, status: 'cancelled', reason: 'Cancelado' })
-                        }
-                      >
-                        <XCircle className="h-3.5 w-3.5 text-red-600" />
-                        Cancelar
-                      </Button>
-                    </div>
-                  ) : null}
+                    ) : null}
+                    {isActionable ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={completeMutation.isPending}
+                          onClick={() => completeMutation.mutate(appt)}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Realizado
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setFormError(null);
+                            setRescheduleTarget(appt);
+                            setRescheduleStart(format(new Date(appt.scheduled_start), "yyyy-MM-dd'T'HH:mm"));
+                            setRescheduleDuration(String(appt.duration_minutes));
+                          }}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Reagendar
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => statusMutation.mutate({ id: appt.id, status: 'no_show', reason: 'Falta' })}
+                        >
+                          Falta
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            statusMutation.mutate({ id: appt.id, status: 'cancelled', reason: 'Cancelado' })
+                          }
+                        >
+                          <XCircle className="h-3.5 w-3.5 text-red-600" />
+                          Cancelar
+                        </Button>
+                      </>
+                    ) : null}
+                  </div>
                 </CardContent>
               </Card>
             );
@@ -446,11 +546,12 @@ export function AgendaPage() {
         </div>
       )}
 
-      {/* Modal Novo Agendamento */}
+      {/* Modal Novo Agendamento (Unico ou Recorrente) */}
       <Modal open={createOpen} onOpenChange={setCreateOpen}>
         <ModalContent
           title="Agendar Atendimento"
-          description="O sistema verifica automaticamente conflitos de horario para evitar sobreposicao."
+          description="Verificacao automatica de conflitos na agenda (unico ou recorrente)."
+          maxWidthClass="max-w-2xl"
         >
           {formError ? (
             <div className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
@@ -475,7 +576,7 @@ export function AgendaPage() {
                 </NativeSelect>
               </div>
               <div className="space-y-1">
-                <Label>Data e Horario *</Label>
+                <Label>Data e Horario Inicial *</Label>
                 <Input type="datetime-local" {...form.register('scheduled_start')} />
               </div>
               <div className="space-y-1">
@@ -511,10 +612,90 @@ export function AgendaPage() {
                 <Label>Endereco / Local</Label>
                 <Input {...form.register('location_address')} />
               </div>
-              <div className="space-y-1 sm:col-span-2">
-                <Label>Observacoes</Label>
-                <Textarea rows={2} {...form.register('notes')} />
-              </div>
+            </div>
+
+            {/* Opcao de Recorrencia */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-3">
+              <label className="flex items-center gap-2 text-sm font-semibold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isRecurring}
+                  onChange={(e) => setIsRecurring(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-sky-600"
+                />
+                <Repeat className="h-4 w-4 text-sky-600" />
+                Agendamento Recorrente (gerar multiplas sessoes)
+              </label>
+
+              {isRecurring ? (
+                <div className="space-y-3 pt-1">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label>Frequencia</Label>
+                      <NativeSelect
+                        value={String(intervalWeeks)}
+                        onChange={(e) => setIntervalWeeks(Number(e.target.value) as 1 | 2)}
+                      >
+                        <option value="1">Semanal (toda semana)</option>
+                        <option value="2">Quinzenal (a cada 2 semanas)</option>
+                      </NativeSelect>
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Quantidade de Sessoes (2 a 24)</Label>
+                      <Input
+                        type="number"
+                        min={2}
+                        max={24}
+                        value={occurrences}
+                        onChange={(e) => setOccurrences(Number(e.target.value || 4))}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <Label>Dias da Semana</Label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {WEEKDAY_BUTTONS.map((w) => {
+                        const active = weekdays.includes(w.day);
+                        return (
+                          <button
+                            key={w.day}
+                            type="button"
+                            onClick={() => toggleWeekday(w.day)}
+                            className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                              active ? 'bg-sky-600 text-white' : 'bg-white border border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {w.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {recurringPreview.length > 0 ? (
+                    <div className="text-xs text-slate-600 space-y-1">
+                      <p className="font-medium">
+                        Previa: {recurringPreview.length} sessao(oes) | Conflitos:{' '}
+                        <span
+                          className={
+                            recurringPreview.some((r) => r.hasConflict)
+                              ? 'font-bold text-red-600'
+                              : 'font-bold text-emerald-700'
+                          }
+                        >
+                          {recurringPreview.filter((r) => r.hasConflict).length}
+                        </span>
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="space-y-1">
+              <Label>Observacoes</Label>
+              <Textarea rows={2} {...form.register('notes')} />
             </div>
 
             <div className="flex justify-end gap-2">
@@ -522,7 +703,11 @@ export function AgendaPage() {
                 Cancelar
               </Button>
               <Button type="submit" disabled={createMutation.isPending}>
-                {createMutation.isPending ? 'Agendando...' : 'Confirmar Agendamento'}
+                {createMutation.isPending
+                  ? 'Agendando...'
+                  : isRecurring
+                    ? `Confirmar ${recurringPreview.length || occurrences} Sessoes`
+                    : 'Confirmar Agendamento'}
               </Button>
             </div>
           </form>

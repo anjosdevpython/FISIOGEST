@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { FileDown, FilePlus2, Lock, Plus } from 'lucide-react';
+import { FileDown, FilePlus2, Lock, Plus, Sparkles } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -10,6 +10,7 @@ import { Modal, ModalContent } from '@/components/ui/dialog';
 import { Input, Label, Textarea } from '@/components/ui/input';
 import { getErrorMessage } from '@/lib/errors';
 import { formatDateTime } from '@/lib/formatters';
+import { EVOLUTION_SNIPPETS } from '@/lib/quickActions';
 import { useAuth } from '@/modules/auth/AuthContext';
 import {
   amendmentSchema,
@@ -258,6 +259,25 @@ export function PatientEvolutionsTab({
               {formError}
             </div>
           ) : null}
+          <div className="mb-3 flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-50 p-2">
+            <span className="flex items-center gap-1 text-xs font-semibold text-slate-600 mr-1">
+              <Sparkles className="h-3.5 w-3.5 text-sky-600" />
+              Inserir rapido:
+            </span>
+            {EVOLUTION_SNIPPETS.map((sn) => (
+              <button
+                key={sn.label}
+                type="button"
+                onClick={() => {
+                  const cur = evoForm.getValues(sn.field) || '';
+                  evoForm.setValue(sn.field, cur ? `${cur}\n${sn.text}` : sn.text, { shouldDirty: true });
+                }}
+                className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-sky-50 hover:text-sky-700 cursor-pointer"
+              >
+                + {sn.label}
+              </button>
+            ))}
+          </div>
           <form onSubmit={evoForm.handleSubmit((vals) => createEvoMutation.mutate(vals))} className="space-y-3">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
