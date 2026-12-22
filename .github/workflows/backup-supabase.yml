@@ -1,0 +1,47 @@
+name: Backup Independente PostgreSQL (Supabase)
+
+on:
+  schedule:
+    # Executa diariamente as 03:00 UTC
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  pg-dump-backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Instalar PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client gzip openssl
+
+      - name: Executar pg_dump e criptografar snapshot
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "Secret SUPABASE_DB_URL nao configurado."
+            exit 1
+          fi
+          DATE_TAG=$(date -u +%Y%m%d_%H%M%S)
+          pg_dump "$SUPABASE_DB_URL" \
+            --no-owner \
+            --no-acl \
+            --schema=public \
+            --file="fisiogest_public_${DATE_TAG}.sql"
+          gzip "fisiogest_public_${DATE_TAG}.sql"
+          if [ -n "$BACKUP_ENCRYPTION_PASSPHRASE" ]; then
+            openssl enc -aes-256-cbc -pbkdf2 -salt \
+              -in "fisiogest_public_${DATE_TAG}.sql.gz" \
+              -out "fisiogest_public_${DATE_TAG}.sql.gz.enc" \
+              -pass env:BACKUP_ENCRYPTION_PASSPHRASE
+            rm "fisiogest_public_${DATE_TAG}.sql.gz"
+          fi
+
+      - name: Publicar artefato criptografado (retencao 30 dias)
+        uses: actions/upload-artifact@v4
+        with:
+          name: fisiogest-db-backup-${{ github.run_number }}
+          path: fisiogest_public_*.gz*
+          retention-days: 30
